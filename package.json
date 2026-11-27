@@ -1,8 +1,8 @@
 {
-  "name": "poker",
+  "name": "private-poker",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Private Texas Hold'em tables for friends (play chips only)",
+  "main": "src/server.js",
   "scripts": {
     "test": "node --test",
     "start": "node src/server.js"
