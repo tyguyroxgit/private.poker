@@ -424,7 +424,7 @@
     on('start-btn', () => host('start'));
     on('host-btn', () => { ui.hostOpen = true; renderTable(); });
     on('rebuy-btn', async () => { const r = await call('rebuy'); if (!r.ok) toast(r.error); });
-    on('summary-done', () => leftRoom());
+    on('summary-done', async () => { await call('leave'); leftRoom(); });
     on('end-no', () => { ui.confirmEnd = false; renderTable(); });
     on('end-yes', () => { ui.confirmEnd = false; ui.hostOpen = false; host('end'); });
 

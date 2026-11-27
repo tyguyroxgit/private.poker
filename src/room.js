@@ -94,7 +94,15 @@ class Room extends EventEmitter {
     if (seat < 0) return { ok: false, error: 'full' };
     const nm = clean(name, 20);
     if (!nm) return { ok: false, error: 'name required' };
-    const p = { id: randomBytes(4).toString('hex'), token, name: nm, stack: this.buyIn, totalBuyIn: this.buyIn, connected: true, seat };
+    // someone who left earlier comes back with the chips (and buy-in history) they left with
+    const di = this.departed.findIndex((d) => d.token === token);
+    let p;
+    if (di >= 0) {
+      p = this.departed.splice(di, 1)[0];
+      Object.assign(p, { name: nm, connected: true, seat });
+    } else {
+      p = { id: randomBytes(4).toString('hex'), token, name: nm, stack: this.buyIn, totalBuyIn: this.buyIn, connected: true, seat };
+    }
     this.seats[seat] = p;
     this._changed();
     this._maybeStartHand();
@@ -109,8 +117,17 @@ class Room extends EventEmitter {
       if (connected) this._clear('host');
       else this._timer('host', () => this._handOffHost(), HOST_GRACE_MS);
     }
-    if (this.hand && this._actorPlayer() === p) this._scheduleActionTimer();
+    // only matters with the timer off (disconnected players get 30s); otherwise keep the running clock
+    if (this.hand && this._actorPlayer() === p && !this.timerSec) this._scheduleActionTimer();
     this._changed();
+  }
+
+  // start the host grace period if the current host is offline
+  _watchHost() {
+    const host = this._byToken(this.hostToken);
+    if (host && !host.connected) {
+      if (this.timers.host == null) this._timer('host', () => this._handOffHost(), HOST_GRACE_MS);
+    } else this._clear('host');
   }
 
   _handOffHost() {
@@ -125,6 +142,8 @@ class Room extends EventEmitter {
         return;
       }
     }
+    // nobody online to take over yet: check again later
+    this._timer('host', () => this._handOffHost(), HOST_GRACE_MS);
   }
 
   leave(token) {
@@ -135,7 +154,11 @@ class Room extends EventEmitter {
   _remove(p) {
     if (p.token === this.hostToken) {
       const next = this.players.find((o) => o !== p && o.connected) || this.players.find((o) => o !== p);
-      if (next) this.hostToken = next.token;
+      if (next) {
+        this.hostToken = next.token;
+        this._clear('host');
+        this._watchHost();
+      }
     }
     this.rebuyRequests.delete(p.id);
     if (this.hand && this._inHand(p)) {
@@ -242,6 +265,7 @@ class Room extends EventEmitter {
     if (!p) throw new Error('no such player');
     this.hostToken = p.token;
     this._clear('host');
+    this._watchHost();
     this._changed();
   }
 

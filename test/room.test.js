@@ -211,3 +211,42 @@ test('rebuy is refused while the player is still in a hand (all-in)', () => {
   room.act(tok, { type: 'raise', amount: room.viewFor(tok).legal.maxRaiseTo });
   assert.throws(() => room.requestRebuy(tok), /hand/);
 });
+
+test('review: leaving and rejoining restores the same chips and buy-in (no free rebuy)', () => {
+  const { room } = makeRoom();
+  room.join('a', 'Alice');
+  const p = room.players.find((x) => x.token === 'a');
+  p.stack = 50;
+  const id = p.id;
+  room.leave('a');
+  assert.ok(room.join('a', 'Alice').ok);
+  const back = room.players.find((x) => x.token === 'a');
+  assert.strictEqual(back.id, id);
+  assert.strictEqual(back.stack, 50);
+  assert.strictEqual(back.totalBuyIn, 1000);
+  room.end('h');
+  assert.strictEqual(room.viewFor('h').summary.filter((r) => r.name === 'Alice').length, 1);
+});
+
+test('review: reconnecting does not reset the turn clock', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.start('h');
+  const first = actor(room);
+  const tok = tokenOf(room, first);
+  clock.advance(25000);
+  room.setConnected(tok, false);
+  room.setConnected(tok, true);
+  clock.advance(5000);
+  assert.notStrictEqual(actor(room), first);
+});
+
+test('review: making an offline player host still hands host on after 2 minutes', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.join('b', 'Bob');
+  room.setConnected('a', false);
+  room.transferHost('h', idOf(room, 'a'));
+  clock.advance(121000);
+  assert.strictEqual(room.viewFor('a').you.isHost, false);
+});
