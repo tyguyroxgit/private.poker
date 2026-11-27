@@ -64,3 +64,42 @@ test('create validates buy-in and blinds', async () => {
     c.close(); io.close(); httpServer.close();
   }
 });
+
+test('chat reaches everyone at the table, new joiners get history', async () => {
+  const { httpServer, io } = createServer();
+  await new Promise((r) => httpServer.listen(0, r));
+  const url = `http://localhost:${httpServer.address().port}`;
+  const [h, a] = [client(url), client(url)];
+  const msgs = { h: [], a: [] };
+  h.on('chat', (m) => msgs.h.push(m));
+  a.on('chatHistory', (list) => { msgs.a.push(...list); });
+  a.on('chat', (m) => msgs.a.push(m));
+  try {
+    const { code } = await h.call('create', { token: 'tok-host-0000000002', name: 'Host', roomName: 'R', buyIn: 1000, sb: 5, bb: 10 });
+    assert.ok((await h.call('chat', { text: 'welcome <b>all</b>' })).ok);
+    await a.call('join', { token: 'tok-alice-000000002', name: 'Alice', code });
+    await waitFor(() => msgs.a.some((m) => m.text === 'welcome <b>all</b>'));
+    assert.ok((await a.call('chat', { text: 'hi!' })).ok);
+    await waitFor(() => msgs.h.some((m) => m.text === 'hi!' && m.name === 'Alice'));
+    assert.strictEqual((await a.call('chat', { text: 'spam' })).error, 'slow down');
+  } finally {
+    h.close(); a.close(); io.close(); httpServer.close();
+  }
+});
+
+test('emotes reach everyone at the table', async () => {
+  const { httpServer, io } = createServer();
+  await new Promise((r) => httpServer.listen(0, r));
+  const url = `http://localhost:${httpServer.address().port}`;
+  const [h, a] = [client(url), client(url)];
+  const seen = [];
+  h.on('emote', (e) => seen.push(e));
+  try {
+    const { code } = await h.call('create', { token: 'tok-host-0000000003', name: 'Host', roomName: 'R', buyIn: 1000, sb: 5, bb: 10 });
+    await a.call('join', { token: 'tok-alice-000000003', name: 'Alice', code });
+    assert.ok((await a.call('emote', { emote: 'GG' })).ok);
+    await waitFor(() => seen.some((e) => e.emote === 'GG'));
+  } finally {
+    h.close(); a.close(); io.close(); httpServer.close();
+  }
+});

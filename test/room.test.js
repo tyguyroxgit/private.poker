@@ -250,3 +250,57 @@ test('review: making an offline player host still hands host on after 2 minutes'
   clock.advance(121000);
   assert.strictEqual(room.viewFor('a').you.isHost, false);
 });
+
+test('chat: messages are broadcast, trimmed, capped and rate limited', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  const got = [];
+  room.on('chat', (m) => got.push(m));
+  room.chat('a', '  nice hand  ');
+  assert.strictEqual(got.at(-1).text, 'nice hand');
+  assert.strictEqual(got.at(-1).name, 'Alice');
+  assert.strictEqual(got.at(-1).kind, 'player');
+  assert.throws(() => room.chat('a', 'again'), /slow down/);
+  clock.advance(1000);
+  room.chat('a', 'x'.repeat(500));
+  assert.strictEqual(got.at(-1).text.length, 200);
+  assert.throws(() => room.chat('a', '   '), /empty/);
+  assert.throws(() => room.chat('nobody', 'hi'), /not seated/);
+});
+
+test('chat: keeps the last 100 messages and posts table events', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  assert.ok(room.chatLog.some((m) => m.kind === 'system' && m.text.includes('Alice joined')));
+  for (let i = 0; i < 120; i++) { clock.advance(1000); room.chat('a', 'm' + i); }
+  assert.strictEqual(room.chatLog.length, 100);
+  assert.strictEqual(room.chatLog.at(-1).text, 'm119');
+  room.start('h');
+  const first = actor(room);
+  room.act(tokenOf(room, first), { type: 'fold' });
+  assert.ok(room.chatLog.at(-1).text.match(/wins 15/));
+});
+
+test('view shows my current hand in plain English', () => {
+  const { room } = makeRoom();
+  room.join('a', 'Alice');
+  room.start('h');
+  const v = room.viewFor('a');
+  assert.ok(/high|Pair of/.test(v.myHand));
+});
+
+test('emotes: allowed ones broadcast with the player id; unknown and spam rejected', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  const got = [];
+  room.on('emote', (e) => got.push(e));
+  room.emote('a', '🔥');
+  assert.deepStrictEqual(got[0], { id: idOf(room, 'a'), emote: '🔥' });
+  assert.throws(() => room.emote('a', 'Ship it!'), /slow down/);
+  clock.advance(2000);
+  room.emote('a', 'Ship it!');
+  assert.strictEqual(got.length, 2);
+  clock.advance(2000);
+  assert.throws(() => room.emote('a', '<script>'), /unknown emote/);
+  assert.throws(() => room.emote('zz', '🔥'), /not seated/);
+});

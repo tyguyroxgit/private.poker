@@ -1,12 +1,19 @@
 const { EventEmitter } = require('node:events');
 const { randomBytes } = require('node:crypto');
 const { Hand } = require('./hand');
+const { describeHand, prettyDescr } = require('./describe');
 
 const MAX_SEATS = 9;
 const NEXT_HAND_MS = 4000;
 const HOST_GRACE_MS = 2 * 60 * 1000;
 const DISCONNECTED_ACT_SEC = 30;
 const TIMER_OPTIONS = [0, 30, 60];
+const CHAT_MAX = 100;
+const CHAT_LEN = 200;
+const CHAT_GAP_MS = 700;
+const EMOTE_GAP_MS = 1500;
+const EMOTES = ['👍', '😂', '🔥', '😎', '😬', '😤', '🤯', '🙏', '💰', '🃏', 'Nice hand!', 'GG', 'Ship it!', 'All in!', 'Bluff?', 'Unlucky', 'Hurry up', 'Wow'];
+const fmt = (n) => Number(n).toLocaleString('en-US');
 
 const clean = (s, max) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -36,6 +43,8 @@ class Room extends EventEmitter {
     this.buttonSeat = -1;
     this.deadline = null;
     this.timers = {};
+    this.chatLog = [];
+    this.chatSeq = 0;
     this.hostToken = hostToken;
     const r = this.join(hostToken, hostName);
     if (!r.ok) throw new Error(r.error);
@@ -100,8 +109,10 @@ class Room extends EventEmitter {
     if (di >= 0) {
       p = this.departed.splice(di, 1)[0];
       Object.assign(p, { name: nm, connected: true, seat });
+      this._system(`${nm} is back at the table`);
     } else {
       p = { id: randomBytes(4).toString('hex'), token, name: nm, stack: this.buyIn, totalBuyIn: this.buyIn, connected: true, seat };
+      this._system(`${nm} joined the table`);
     }
     this.seats[seat] = p;
     this._changed();
@@ -138,6 +149,7 @@ class Room extends EventEmitter {
       const p = this.seats[(start + k) % MAX_SEATS];
       if (p && p.connected && p.token !== this.hostToken) {
         this.hostToken = p.token;
+        this._system(`${p.name} is now the host`);
         this._changed();
         return;
       }
@@ -148,7 +160,9 @@ class Room extends EventEmitter {
 
   leave(token) {
     const p = this._byToken(token);
-    if (p) this._remove(p);
+    if (!p) return;
+    this._system(`${p.name} left the table`);
+    this._remove(p);
   }
 
   _remove(p) {
@@ -207,6 +221,7 @@ class Room extends EventEmitter {
     if (!p) throw new Error('no such player');
     if (p.token === token) throw new Error('cannot kick yourself');
     this.kicked.add(p.token);
+    this._system(`${p.name} was removed by the host`);
     this._remove(p);
     this.emit('kicked', p.token);
   }
@@ -216,6 +231,7 @@ class Room extends EventEmitter {
     if (this.status !== 'waiting') throw new Error('already started');
     if (this._funded().length < 2) throw new Error('need at least 2 players with chips');
     this.status = 'running';
+    this._system(`Game on! Blinds ${fmt(this.sb)}/${fmt(this.bb)}. Good luck.`);
     this._changed();
     this._maybeStartHand();
   }
@@ -224,6 +240,7 @@ class Room extends EventEmitter {
     this._requireHost(token);
     if (this.status !== 'running') throw new Error('not running');
     this.status = 'paused';
+    this._system('The host paused the game');
     this._clear('action');
     this._clear('next');
     this.deadline = null;
@@ -234,6 +251,7 @@ class Room extends EventEmitter {
     this._requireHost(token);
     if (this.status !== 'paused') throw new Error('not paused');
     this.status = 'running';
+    this._system('The game is back on');
     if (this.hand) this._scheduleActionTimer();
     this._changed();
     this._maybeStartHand();
@@ -250,6 +268,7 @@ class Room extends EventEmitter {
     for (const k of Object.keys(this.timers)) this._clear(k);
     this.deadline = null;
     this.status = 'ended';
+    this._system('The host ended the game. Thanks for playing!');
     this._changed();
   }
 
@@ -264,6 +283,7 @@ class Room extends EventEmitter {
     const p = this._byId(targetId);
     if (!p) throw new Error('no such player');
     this.hostToken = p.token;
+    this._system(`${p.name} is now the host`);
     this._clear('host');
     this._watchHost();
     this._changed();
@@ -286,6 +306,7 @@ class Room extends EventEmitter {
     if (p.stack > 0) throw new Error('player still has chips');
     p.stack += this.buyIn;
     p.totalBuyIn += this.buyIn;
+    this._system(`${p.name} rebought for ${fmt(this.buyIn)}`);
     this._changed();
     this._maybeStartHand();
   }
@@ -359,8 +380,12 @@ class Room extends EventEmitter {
       this.lastResult = {
         board: [...this.hand.board],
         winners: r.winners.map((w) => ({ ...w, name: nameOf(w.id) })),
-        shown: r.shown.map((s) => ({ ...s, name: nameOf(s.id) })),
+        shown: r.shown.map((s) => ({ ...s, descr: prettyDescr(s.descr), name: nameOf(s.id) })),
       };
+      for (const w of this.lastResult.winners) {
+        const shown = this.lastResult.shown.find((x) => x.id === w.id);
+        this._system(`${w.name} wins ${fmt(w.amount)}${shown ? ` with ${shown.descr}` : ''}`);
+      }
       this.hand = null;
       this._clear('action');
       this.deadline = null;
@@ -389,6 +414,38 @@ class Room extends EventEmitter {
     const la = this.hand.legalActions(id);
     this.hand.act(id, la.check ? { type: 'check' } : { type: 'fold' });
     this._afterHandChange();
+  }
+
+  // ---------- chat ----------
+
+  chat(token, text) {
+    const p = this._byToken(token);
+    if (!p) throw new Error('not seated');
+    const t = clean(text, CHAT_LEN);
+    if (!t) throw new Error('empty message');
+    if (p.lastChat != null && this.now() - p.lastChat < CHAT_GAP_MS) throw new Error('slow down');
+    p.lastChat = this.now();
+    this._post({ kind: 'player', from: p.id, name: p.name, text: t });
+  }
+
+  emote(token, emote) {
+    const p = this._byToken(token);
+    if (!p) throw new Error('not seated');
+    if (!EMOTES.includes(emote)) throw new Error('unknown emote');
+    if (p.lastEmote != null && this.now() - p.lastEmote < EMOTE_GAP_MS) throw new Error('slow down');
+    p.lastEmote = this.now();
+    this.emit('emote', { id: p.id, emote });
+  }
+
+  _system(text) {
+    this._post({ kind: 'system', from: null, name: null, text });
+  }
+
+  _post(m) {
+    const msg = { id: ++this.chatSeq, at: this.now(), ...m };
+    this.chatLog.push(msg);
+    if (this.chatLog.length > CHAT_MAX) this.chatLog.splice(0, this.chatLog.length - CHAT_MAX);
+    this.emit('chat', msg);
   }
 
   // ---------- views ----------
@@ -434,8 +491,10 @@ class Room extends EventEmitter {
       seats,
       hand: h ? { street: h.street, board: [...h.board], pot: h.pot, toActId: h.toActId, deadline: this.deadline, currentBet: h.currentBet } : null,
       myCards: mine ? [...mine.cards] : [],
+      myHand: mine ? describeHand(mine.cards, h.board) : null,
       legal: me && h && this.status === 'running' ? h.legalActions(me.id) : null,
       lastResult: this.lastResult,
+      emotes: EMOTES,
       now: this.now(),
     };
     if (isHost) view.rebuyRequests = [...this.rebuyRequests].map((id) => ({ id, name: (this._byId(id) || {}).name }));
@@ -446,4 +505,4 @@ class Room extends EventEmitter {
   }
 }
 
-module.exports = { Room, MAX_SEATS, TIMER_OPTIONS };
+module.exports = { Room, MAX_SEATS, TIMER_OPTIONS, EMOTES };

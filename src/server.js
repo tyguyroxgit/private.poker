@@ -24,6 +24,12 @@ function createServer() {
     if (members.has(room.code)) return;
     members.set(room.code, new Set());
     room.on('update', () => broadcast(room));
+    room.on('chat', (msg) => {
+      for (const s of members.get(room.code) || []) s.emit('chat', msg);
+    });
+    room.on('emote', (e) => {
+      for (const s of members.get(room.code) || []) s.emit('emote', e);
+    });
     room.on('kicked', (token) => {
       for (const s of [...(members.get(room.code) || [])]) {
         if (s.data.token === token) {
@@ -41,6 +47,7 @@ function createServer() {
     socket.data.code = room.code;
     members.get(room.code).add(socket);
     socket.emit('state', room.viewFor(token));
+    socket.emit('chatHistory', room.chatLog);
   };
 
   const detach = (socket) => {
@@ -92,6 +99,8 @@ function createServer() {
     }));
 
     socket.on('act', handler(({ action }) => { roomOf().act(socket.data.token, action); }));
+    socket.on('chat', handler(({ text }) => { roomOf().chat(socket.data.token, text); }));
+    socket.on('emote', handler(({ emote }) => { roomOf().emote(socket.data.token, emote); }));
     socket.on('rebuy', handler(() => { roomOf().requestRebuy(socket.data.token); }));
     socket.on('host', handler(({ cmd, args }) => {
       if (!HOST_COMMANDS.has(cmd)) throw new Error('unknown command');

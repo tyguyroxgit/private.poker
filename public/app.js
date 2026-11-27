@@ -42,7 +42,11 @@
     raise: null,
     raiseFor: null,
     confirmEnd: false,
-    lastHandSeen: 0,
+    chatOpen: false,
+    unread: 0,
+    messages: [],
+    emoteOpen: false,
+    bubbles: {},
   };
 
   // ---------- helpers ----------
@@ -83,8 +87,9 @@
     $app.innerHTML = `
       <div class="home">
         <div class="brand">
-          <h1>♠ Private <span>Poker</span></h1>
-          <p>Texas Hold'em with friends. Play chips only.</p>
+          <div class="suits">♠ ♥ ♦ ♣</div>
+          <h1>Private <em>Poker</em></h1>
+          <p>The back room · Texas Hold'em · Play chips only</p>
         </div>
         <div class="home-grid">
           <form class="card-panel" id="create-form" autocomplete="off">
@@ -109,7 +114,7 @@
               <option value="60">60 seconds</option>
               <option value="0">Off</option>
             </select>
-            <div class="form-actions"><button class="btn btn-gold" type="submit">Create table</button></div>
+            <div class="form-actions"><button class="btn btn-primary" type="submit">Create table</button></div>
             <div class="error" id="create-err">${err && !prefillCode ? esc(err) : ''}</div>
           </form>
           <form class="card-panel" id="join-form" autocomplete="off">
@@ -119,7 +124,7 @@
             <input type="text" id="j-code" class="code-input" maxlength="6" placeholder="ABC123" value="${esc(prefillCode)}" required>
             <label for="j-name">Your name</label>
             <input type="text" id="j-name" maxlength="20" placeholder="Nickname" value="${name}" required>
-            <div class="form-actions"><button class="btn btn-gold" type="submit">Join table</button></div>
+            <div class="form-actions"><button class="btn btn-primary" type="submit">Join table</button></div>
             <div class="error" id="join-err">${err && prefillCode ? esc(err) : ''}</div>
           </form>
         </div>
@@ -187,6 +192,12 @@
     url.searchParams.delete('code');
     history.replaceState(null, '', url);
     ui.hostOpen = false;
+    ui.emoteOpen = false;
+    ui.messages = [];
+    ui.unread = 0;
+    ui.bubbles = {};
+    setChatOpen(false);
+    renderChat();
     renderHome('', '');
     if (msg) toast(msg);
   }
@@ -241,7 +252,8 @@
       else if (h && !p.inHand) tag = '<div class="tag">Next hand</div>';
       const cls = ['seat', isMe && 'me', p.isTurn && 'turn', p.folded && 'folded', !p.connected && 'offline', winners.has(p.id) && 'winner'].filter(Boolean).join(' ');
       return `
-        <div class="${cls}" style="left:${x}%;top:${y}%">
+        <div class="${cls}" style="left:${x}%;top:${y}%" data-seat-id="${esc(p.id)}">
+          ${bubbleHtml(p.id)}
           <div class="cards">${cards}</div>
           <div class="plate">
             <div class="badges">${p.isDealer ? '<span class="badge dealer">D</span>' : ''}${p.isHost ? '<span class="badge host">HOST</span>' : ''}</div>
@@ -282,17 +294,18 @@
           ${s.locked ? '<span class="pill warn">🔒 Locked</span>' : ''}
           ${s.status === 'paused' ? '<span class="pill warn">Paused</span>' : ''}
           <span class="spacer"></span>
-          ${me && me.isHost && s.status === 'waiting' ? '<button class="btn btn-gold btn-sm" id="start-btn">Start game</button>' : ''}
+          ${me && me.isHost && s.status === 'waiting' ? '<button class="btn btn-primary btn-sm" id="start-btn">Start game</button>' : ''}
           ${me && me.isHost ? `<button class="btn btn-sm" id="host-btn">Host menu${s.rebuyRequests && s.rebuyRequests.length ? ` (${s.rebuyRequests.length})` : ''}</button>` : ''}
+          <button class="btn btn-sm chat-toggle" id="chat-btn" aria-label="Chat">💬 Chat${ui.unread ? `<span class="unread">${ui.unread > 9 ? '9+' : ui.unread}</span>` : ''}</button>
           <button class="btn btn-ghost btn-sm" id="leave-btn">Leave</button>
         </div>
         <div class="table-wrap">
           <div class="table">
-            <div class="felt"></div>
+            <div class="rail"><div class="felt"></div></div>
             <div class="center">
               <div class="board">${boardHtml}</div>
-              <div class="pot">${pot ? 'Pot ' + fmt(pot) : '&nbsp;'}</div>
-              <div class="status-msg">${banner || esc(statusMsg)}</div>
+              <div class="pot">${pot ? '<span class="chipicon"></span>Pot ' + fmt(pot) : '&nbsp;'}</div>
+              <div class="status-msg">${banner || (h && s.status === 'running' ? `<span class="street">${esc(statusMsg)}</span>` : esc(statusMsg))}</div>
             </div>
             ${seatsHtml}
           </div>
@@ -333,11 +346,11 @@
             <button class="btn btn-sm" data-q="pot">Pot</button>
             <button class="btn btn-sm" data-q="max">All-in</button>
           </div>`;
-        right = `<button class="btn btn-gold" id="a-raise">${ui.raise >= la.maxRaiseTo ? 'All-in ' + fmt(la.maxRaiseTo) : `${verb} ${fmt(ui.raise)}`}</button>`;
+        right = `<button class="btn btn-primary" id="a-raise">${ui.raise >= la.maxRaiseTo ? 'All-in ' + fmt(la.maxRaiseTo) : `${verb} ${fmt(ui.raise)}`}</button>`;
       }
       return `
         <div class="dock"><div class="dock-inner">
-          <div class="mycards">${mine}</div>
+          ${myHandBlock(s)}
           <div class="actions">
             <div class="main">
               <button class="btn btn-danger" id="a-fold">Fold</button>
@@ -353,14 +366,35 @@
     else if (me.stack === 0 && !s.myCards.length) {
       info = me.rebuyPending
         ? 'Rebuy requested — waiting for host approval.'
-        : `You're out of chips. <button class="btn btn-gold btn-sm" id="rebuy-btn">Request rebuy (${fmt(s.buyIn)})</button>`;
+        : `You're out of chips. <button class="btn btn-primary btn-sm" id="rebuy-btn">Request rebuy (${fmt(s.buyIn)})</button>`;
     } else if (s.hand && s.myCards.length) {
       const actor = s.seats.find((x) => x && x.id === s.hand.toActId);
       const mySeat = s.seats.find((x) => x && x.id === me.id);
       info = mySeat && mySeat.folded ? 'You folded.' : actor ? `Waiting for <b>${esc(actor.name)}</b>…` : '';
     } else if (s.hand) info = "You'll be dealt in next hand.";
     else info = `Your stack: <b>${fmt(me.stack)}</b>`;
-    return `<div class="dock"><div class="dock-inner"><div class="mycards">${mine}</div><div class="info">${info}</div></div></div>`;
+    return `<div class="dock"><div class="dock-inner">${myHandBlock(s)}<div class="info">${info}</div></div></div>`;
+  }
+
+  function myHandBlock(s) {
+    const mine = s.myCards.map((c) => card(c, 'lg')).join('');
+    const label = s.myHand ? `<div class="hand-label">${esc(s.myHand)}</div>` : '';
+    const emotes = (s.emotes || []).map((e) => `<button type="button" data-emote="${esc(e)}" class="${/^[\p{L}]/u.test(e) ? 'txt' : ''}">${esc(e)}</button>`).join('');
+    return `
+      <div class="emote-wrap">
+        <button type="button" class="btn emote-btn" id="emote-btn" aria-label="Emotes" title="Shout at the table">😎</button>
+        ${ui.emoteOpen ? `<div class="emote-pop">${emotes}</div>` : ''}
+      </div>
+      ${mine || label ? `<div class="myhand"><div class="mycards">${mine}</div>${label}</div>` : ''}`;
+  }
+
+  function bubbleHtml(id) {
+    const b = ui.bubbles[id];
+    if (!b) return '';
+    const emoji = !/^[\p{L}]/u.test(b.emote);
+    const cls = ['bubble', emoji && 'emoji', b.fresh && 'fresh'].filter(Boolean).join(' ');
+    b.fresh = false;
+    return `<div class="${cls}">${esc(b.emote)}</div>`;
   }
 
   function renderHostMenu(s) {
@@ -368,16 +402,16 @@
     const timerBtn = (v, l) => `<button data-timer="${v}" class="${s.timerSec === v ? 'on' : ''}">${l}</button>`;
     const reqs = (s.rebuyRequests || []).map((r) => `
       <div class="line"><span class="grow">${esc(r.name)} wants ${fmt(s.buyIn)}</span>
-        <button class="btn btn-sm btn-gold" data-approve="${esc(r.id)}">Approve</button>
+        <button class="btn btn-sm btn-primary" data-approve="${esc(r.id)}">Approve</button>
         <button class="btn btn-sm" data-deny="${esc(r.id)}">Deny</button></div>`).join('') || '<div class="line"><span class="grow" style="color:var(--muted)">No requests</span></div>';
     const plist = players.map((p) => `
       <div class="line"><span class="grow">${esc(p.name)}${p.isHost ? ' (host)' : ''} · ${fmt(p.stack)}</span>
         ${p.isHost ? '' : `<button class="btn btn-sm" data-makehost="${esc(p.id)}">Make host</button><button class="btn btn-sm btn-danger" data-kick="${esc(p.id)}">Kick</button>`}
       </div>`).join('');
     let flow = '';
-    if (s.status === 'waiting') flow = '<button class="btn btn-gold" id="h-start">Start game</button>';
+    if (s.status === 'waiting') flow = '<button class="btn btn-primary" id="h-start">Start game</button>';
     else if (s.status === 'running') flow = '<button class="btn" id="h-pause">Pause</button>';
-    else if (s.status === 'paused') flow = '<button class="btn btn-gold" id="h-resume">Resume</button>';
+    else if (s.status === 'paused') flow = '<button class="btn btn-primary" id="h-resume">Resume</button>';
     return `
       <div class="overlay" id="host-overlay">
         <div class="drawer" id="host-panel">
@@ -406,7 +440,7 @@
       <div class="modal-wrap"><div class="modal">
         <h2>🏁 Final results — ${esc(s.name)}</h2>
         <table class="summary"><thead><tr><th>Player</th><th>Bought in</th><th>Chips</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table>
-        <button class="btn btn-gold" id="summary-done" style="width:100%">Back to home</button>
+        <button class="btn btn-primary" id="summary-done" style="width:100%">Back to home</button>
       </div></div>`;
   }
 
@@ -422,6 +456,14 @@
       leftRoom();
     });
     on('start-btn', () => host('start'));
+    on('chat-btn', () => setChatOpen(!ui.chatOpen));
+    on('emote-btn', () => { ui.emoteOpen = !ui.emoteOpen; renderTable(); });
+    $app.querySelectorAll('[data-emote]').forEach((b) => b.addEventListener('click', async () => {
+      ui.emoteOpen = false;
+      renderTable();
+      const r = await call('emote', { emote: b.dataset.emote });
+      if (!r.ok) toast(r.error === 'slow down' ? 'Easy there — one shout at a time' : r.error);
+    }));
     on('host-btn', () => { ui.hostOpen = true; renderTable(); });
     on('rebuy-btn', async () => { const r = await call('rebuy'); if (!r.ok) toast(r.error); });
     on('summary-done', async () => { await call('leave'); leftRoom(); });
@@ -486,6 +528,71 @@
     }));
   }
 
+  // ---------- chat panel (lives outside #app so typing survives re-renders) ----------
+  const $chat = document.createElement('aside');
+  $chat.id = 'chat';
+  $chat.setAttribute('aria-label', 'Table chat');
+  $chat.innerHTML = `
+    <div class="chat-head"><h3>Table talk</h3><button class="btn btn-sm btn-ghost" id="chat-close" type="button">Close</button></div>
+    <div class="chat-list" id="chat-list"></div>
+    <div class="reacts">
+      <button type="button" data-say="Nice hand 👏">Nice hand 👏</button>
+      <button type="button" data-say="GG">GG</button>
+      <button type="button" data-say="Let's go! 🔥">Let's go! 🔥</button>
+      <button type="button" data-say="Brb">Brb</button>
+    </div>
+    <form class="chat-form" id="chat-form" autocomplete="off">
+      <input type="text" id="chat-input" maxlength="200" placeholder="Say something…" aria-label="Message">
+      <button class="btn btn-primary" type="submit">Send</button>
+    </form>`;
+  document.body.appendChild($chat);
+  const $list = $chat.querySelector('#chat-list');
+  const $input = $chat.querySelector('#chat-input');
+  const wide = () => window.matchMedia('(min-width: 1100px)').matches;
+
+  function setChatOpen(open) {
+    ui.chatOpen = open;
+    $chat.classList.toggle('open', open);
+    document.body.classList.toggle('chat-docked', open && wide());
+    if (open) {
+      ui.unread = 0;
+      $list.scrollTop = $list.scrollHeight;
+    }
+    if (ui.state) renderTable();
+  }
+
+  function renderChat() {
+    const nearBottom = $list.scrollHeight - $list.scrollTop - $list.clientHeight < 60;
+    const me = ui.state && ui.state.you ? ui.state.you.id : null;
+    const time = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    $list.innerHTML = ui.messages.length
+      ? ui.messages.map((m) => (m.kind === 'system'
+        ? `<div class="msg sys">${esc(m.text)}</div>`
+        : `<div class="msg ${m.from === me ? 'mine' : ''}"><span class="who">${esc(m.name)}</span>${esc(m.text)}<span class="time">${time(m.at)}</span></div>`)).join('')
+      : '<div class="chat-empty">No messages yet. Say hi 👋</div>';
+    if (nearBottom || ui.chatOpen) $list.scrollTop = $list.scrollHeight;
+  }
+
+  async function sendChat(text) {
+    if (!text.trim()) return;
+    const r = await call('chat', { text });
+    if (!r.ok) toast(r.error === 'slow down' ? 'Easy there — one message at a time' : r.error);
+    return r.ok;
+  }
+  $chat.querySelector('#chat-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $input.value;
+    if (await sendChat(text)) $input.value = '';
+  });
+  $chat.querySelectorAll('[data-say]').forEach((b) => b.addEventListener('click', () => sendChat(b.dataset.say)));
+  $chat.querySelector('#chat-close').addEventListener('click', () => setChatOpen(false));
+  renderChat();
+
+  // close the emote picker when clicking elsewhere
+  document.addEventListener('click', (e) => {
+    if (ui.emoteOpen && !e.target.closest('.emote-wrap')) { ui.emoteOpen = false; if (ui.state) renderTable(); }
+  });
+
   // countdown bars
   function tick() {
     const now = Date.now() + ui.clockOffset;
@@ -528,6 +635,32 @@
     }
   });
   socket.on('kicked', () => leftRoom('The host removed you from the table'));
+  socket.on('chatHistory', (list) => {
+    ui.messages = list.slice();
+    ui.unread = 0;
+    renderChat();
+    if (ui.state) renderTable();
+  });
+  socket.on('chat', (m) => {
+    ui.messages.push(m);
+    if (ui.messages.length > 100) ui.messages.shift();
+    if (!ui.chatOpen && m.kind === 'player' && !(ui.state && ui.state.you && m.from === ui.state.you.id)) {
+      ui.unread++;
+      if (ui.state) renderTable();
+    }
+    renderChat();
+  });
+  socket.on('emote', (e) => {
+    const b = { emote: e.emote, fresh: true };
+    ui.bubbles[e.id] = b;
+    if (ui.state) renderTable();
+    setTimeout(() => {
+      if (ui.bubbles[e.id] === b) {
+        delete ui.bubbles[e.id];
+        if (ui.state) renderTable();
+      }
+    }, 3200);
+  });
 
   socket.on('connect', async () => {
     const code = store.get('poker_room');
@@ -542,13 +675,16 @@
   });
   socket.on('disconnect', () => { if (ui.state) toast('Connection lost — reconnecting…'); });
 
-  window.addEventListener('resize', () => { if (ui.state) renderTable(); });
+  window.addEventListener('resize', () => {
+    document.body.classList.toggle('chat-docked', ui.chatOpen && wide());
+    if (ui.state) renderTable();
+  });
 
   // initial screen
   const params = new URLSearchParams(location.search);
   const urlCode = (params.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   if (store.get('poker_room') && (!urlCode || urlCode === store.get('poker_room'))) {
-    $app.innerHTML = '<div class="home"><div class="brand"><h1>♠ Private <span>Poker</span></h1><p>Reconnecting to your table…</p></div></div>';
+    $app.innerHTML = '<div class="home"><div class="brand"><div class="suits">♠ ♥ ♦ ♣</div><h1>Private <em>Poker</em></h1><p>Reconnecting to your table…</p></div></div>';
   } else {
     if (urlCode) store.del('poker_room');
     renderHome(urlCode);
