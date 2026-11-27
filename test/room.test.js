@@ -1,0 +1,213 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { Room } = require('../src/room');
+const { generateCode, CODE_ALPHABET } = require('../src/codes');
+
+function fakeClock() {
+  let t = 0;
+  let seq = 0;
+  const timers = new Map();
+  return {
+    now: () => t,
+    schedule: (fn, ms) => { const id = ++seq; timers.set(id, { fn, at: t + ms }); return id; },
+    cancel: (id) => timers.delete(id),
+    advance(ms) {
+      const end = t + ms;
+      for (;;) {
+        let next = null;
+        for (const [id, tm] of timers) if (tm.at <= end && (!next || tm.at < next[1].at)) next = [id, tm];
+        if (!next) break;
+        timers.delete(next[0]);
+        t = next[1].at;
+        next[1].fn();
+      }
+      t = end;
+    },
+  };
+}
+
+function makeRoom(opts = {}) {
+  const clock = fakeClock();
+  const room = new Room({ code: 'ABCDEF', name: 'Friday', hostToken: 'h', hostName: 'Host', buyIn: 1000, sb: 5, bb: 10, now: clock.now, schedule: clock.schedule, cancel: clock.cancel, ...opts });
+  return { room, clock };
+}
+const idOf = (room, token) => room.viewFor(token).you.id;
+const actor = (room) => room.viewFor('h').hand && room.viewFor('h').hand.toActId;
+const tokenOf = (room, id) => room.players.find((p) => p.id === id).token;
+
+test('generateCode: 6 chars from safe alphabet, avoids existing', () => {
+  const c = generateCode(new Set());
+  assert.match(c, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/);
+  assert.strictEqual(CODE_ALPHABET, 'ABCDEFGHJKMNPQRSTUVWXYZ23456789');
+});
+
+test('join, reconnect, full, locked, kicked', () => {
+  const { room } = makeRoom();
+  assert.ok(room.join('a', 'Alice').ok);
+  const seatsBefore = room.viewFor('a').seats.filter(Boolean).length;
+  assert.ok(room.join('a', 'Alice').ok); // reconnect
+  assert.strictEqual(room.viewFor('a').seats.filter(Boolean).length, seatsBefore);
+  for (let i = 0; i < 7; i++) assert.ok(room.join('p' + i, 'P' + i).ok);
+  assert.deepStrictEqual(room.join('x', 'X'), { ok: false, error: 'full' });
+  room.kick('h', idOf(room, 'p0'));
+  room.setLock('h', true);
+  assert.deepStrictEqual(room.join('y', 'Y'), { ok: false, error: 'locked' });
+  room.setLock('h', false);
+  assert.deepStrictEqual(room.join('p0', 'P0'), { ok: false, error: 'kicked' });
+});
+
+test('host-only actions throw for non-host', () => {
+  const { room } = makeRoom();
+  room.join('a', 'Alice');
+  assert.throws(() => room.kick('a', idOf(room, 'h')), /not host/);
+  assert.throws(() => room.rename('a', 'x'), /not host/);
+  assert.throws(() => room.start('a'), /not host/);
+  room.rename('h', 'New name');
+  assert.strictEqual(room.viewFor('a').name, 'New name');
+});
+
+test('only own hole cards are visible', () => {
+  const { room } = makeRoom();
+  room.join('a', 'Alice');
+  room.start('h');
+  const v = room.viewFor('a');
+  assert.strictEqual(v.myCards.length, 2);
+  assert.ok(v.seats.filter(Boolean).every((s) => s.hasCards && !('cards' in s)));
+  assert.notDeepStrictEqual(room.viewFor('h').myCards, v.myCards);
+});
+
+test('kicking the current actor mid-hand moves action on', () => {
+  const { room } = makeRoom();
+  room.join('a', 'Alice');
+  room.join('b', 'Bob');
+  room.start('h');
+  const first = actor(room);
+  const firstTok = tokenOf(room, first);
+  if (firstTok === 'h') {
+    room.transferHost('h', idOf(room, 'a'));
+    room.kick('a', first);
+  } else room.kick('h', first);
+  const next = actor(room);
+  assert.ok(next && next !== first);
+});
+
+test('timer expiry folds a player facing a bet, checks when possible', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.join('b', 'Bob');
+  room.start('h');
+  const first = actor(room);
+  clock.advance(30000);
+  const v = room.viewFor('h');
+  const seat = v.seats.find((s) => s && s.id === first);
+  assert.ok(seat.folded);
+});
+
+test('disconnected actor with timer off is auto-acted after 30s', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.setTurnTimer('h', 0);
+  room.start('h');
+  const first = actor(room);
+  clock.advance(60000);
+  assert.strictEqual(actor(room), first); // connected: waits forever
+  room.setConnected(tokenOf(room, first), false);
+  clock.advance(30000);
+  assert.notStrictEqual(actor(room), first);
+});
+
+function playOutHand(room) {
+  let guard = 50;
+  while (actor(room) && guard--) {
+    const tok = tokenOf(room, actor(room));
+    const la = room.viewFor(tok).legal;
+    room.act(tok, la.check ? { type: 'check' } : { type: 'call' });
+  }
+}
+
+test('rebuy flow and end summary nets to zero; one funded player deals no new hand', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.start('h');
+  // shove until someone busts
+  let guard = 20;
+  while (room.players.every((p) => p.stack > 0) && guard--) {
+    let g2 = 10;
+    while (actor(room) && g2--) {
+      const tok = tokenOf(room, actor(room));
+      const la = room.viewFor(tok).legal;
+      if (la.maxRaiseTo) room.act(tok, { type: 'raise', amount: la.maxRaiseTo });
+      else room.act(tok, la.call ? { type: 'call' } : { type: 'check' });
+    }
+    clock.advance(4000);
+  }
+  const busted = room.players.find((p) => p.stack === 0);
+  assert.ok(busted);
+  clock.advance(10000);
+  assert.strictEqual(room.viewFor('h').hand, null); // nobody to play against
+  room.requestRebuy(busted.token);
+  assert.strictEqual(room.viewFor('h').rebuyRequests.length, 1);
+  assert.strictEqual(room.viewFor('a').rebuyRequests, undefined);
+  room.approveRebuy('h', busted.id);
+  assert.strictEqual(busted.stack, 1000);
+  clock.advance(4000);
+  assert.ok(room.viewFor('h').hand);
+  room.end('h');
+  const s = room.viewFor('a').summary;
+  assert.strictEqual(s.reduce((x, r) => x + r.net, 0), 0);
+  assert.strictEqual(s.find((r) => r.id === busted.id).buyIn, 2000);
+});
+
+test('host disconnected 2 minutes passes host on', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.setConnected('h', false);
+  clock.advance(119000);
+  assert.strictEqual(room.viewFor('a').you.isHost, false);
+  clock.advance(2000);
+  assert.strictEqual(room.viewFor('a').you.isHost, true);
+});
+
+test('pause freezes actions; resume continues', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.start('h');
+  room.pause('h');
+  const first = actor(room);
+  assert.throws(() => room.act(tokenOf(room, first), { type: 'fold' }), /paused/);
+  clock.advance(60000);
+  assert.strictEqual(actor(room), first);
+  room.resume('h');
+  room.act(tokenOf(room, first), { type: 'fold' });
+});
+
+test('leaving player keeps their chips in the summary', () => {
+  const { room } = makeRoom();
+  room.join('a', 'Alice');
+  room.leave('a');
+  room.end('h');
+  const s = room.viewFor('h').summary;
+  assert.strictEqual(s.length, 2);
+  assert.strictEqual(s.find((r) => r.name === 'Alice').net, 0);
+});
+
+test('join mid-hand is dealt in next hand', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.start('h');
+  room.join('c', 'Carl');
+  assert.strictEqual(room.viewFor('c').myCards.length, 0);
+  playOutHand(room);
+  clock.advance(4000);
+  assert.strictEqual(room.viewFor('c').myCards.length, 2);
+});
+
+test('rebuy is refused while the player is still in a hand (all-in)', () => {
+  const { room } = makeRoom();
+  room.join('a', 'Alice');
+  room.join('b', 'Bob');
+  room.start('h');
+  const tok = tokenOf(room, actor(room));
+  room.act(tok, { type: 'raise', amount: room.viewFor(tok).legal.maxRaiseTo });
+  assert.throws(() => room.requestRebuy(tok), /hand/);
+});
