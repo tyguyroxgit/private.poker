@@ -378,3 +378,4 @@ table.summary th { color: var(--muted); font-weight: 600; font-size: 11px; text-
 .sit-btn { align-self: center; color: var(--muted); }
 .blinds-up { color: var(--blue-2); }
 .blinds-up b { font-variant-numeric: tabular-nums; }
+.step-btn { width: 34px; padding: 6px 0; font-size: 16px; line-height: 1; }

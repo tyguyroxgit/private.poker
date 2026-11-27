@@ -347,11 +347,12 @@
         if (ui.raiseFor !== key || ui.raise == null) { ui.raise = la.minRaiseTo; ui.raiseFor = key; }
         ui.raise = Math.min(la.maxRaiseTo, Math.max(la.minRaiseTo, ui.raise));
         const verb = s.hand.currentBet === 0 ? 'Bet' : 'Raise to';
-        const step = Math.max(1, s.sb);
         raise = `
           <div class="raise-row">
-            <input type="range" id="raise-range" min="${la.minRaiseTo}" max="${la.maxRaiseTo}" step="${step}" value="${ui.raise}" aria-label="Raise amount">
-            <input type="number" id="raise-num" min="${la.minRaiseTo}" max="${la.maxRaiseTo}" value="${ui.raise}" aria-label="Raise amount">
+            <button class="btn btn-sm step-btn" data-step="-1" aria-label="Lower raise">−</button>
+            <input type="range" id="raise-range" min="${la.minRaiseTo}" max="${la.maxRaiseTo}" step="1" value="${ui.raise}" aria-label="Raise amount">
+            <button class="btn btn-sm step-btn" data-step="1" aria-label="Higher raise">+</button>
+            <input type="number" id="raise-num" min="${la.minRaiseTo}" max="${la.maxRaiseTo}" step="1" inputmode="numeric" value="${ui.raise}" aria-label="Raise amount">
           </div>
           <div class="quick">
             <button class="btn btn-sm" data-q="min">Min</button>
@@ -551,7 +552,17 @@
     if ($num) {
       $num.addEventListener('input', () => setRaise($num.value));
       $num.addEventListener('blur', () => { $num.value = ui.raise; });
+      $num.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        setRaise($num.value);
+        act({ type: 'raise', amount: ui.raise });
+      });
     }
+    $app.querySelectorAll('[data-step]').forEach((b) => b.addEventListener('click', () => {
+      setRaise(ui.raise + Number(b.dataset.step) * s.bb);
+      if ($num) $num.value = ui.raise;
+    }));
     $app.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => {
       const la = s.legal;
       const potAfterCall = s.hand.pot + la.call;
