@@ -304,3 +304,98 @@ test('emotes: allowed ones broadcast with the player id; unknown and spam reject
   assert.throws(() => room.emote('a', '<script>'), /unknown emote/);
   assert.throws(() => room.emote('zz', '🔥'), /not seated/);
 });
+
+// ---------- sit out ----------
+test('sit out: skipped from next hand, comes back with I\'m back', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.join('b', 'Bob');
+  room.start('h');
+  room.setSitOut('b', true);
+  assert.ok(room.viewFor('b').you.sittingOut);
+  assert.ok(room.viewFor('b').myCards.length === 2, 'finishes current hand');
+  playOutHand(room);
+  clock.advance(4000);
+  assert.strictEqual(room.viewFor('b').myCards.length, 0);
+  assert.ok(room.viewFor('h').seats.find((s) => s && s.name === 'Bob').sittingOut);
+  room.setSitOut('b', false);
+  playOutHand(room);
+  clock.advance(4000);
+  assert.strictEqual(room.viewFor('b').myCards.length, 2);
+});
+
+test('sit out: two missed turns in a row sits you out automatically', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.join('b', 'Bob');
+  room.start('h');
+  for (let i = 0; i < 30; i++) {
+    if (room.players.some((p) => p.sittingOut)) break;
+    const id = actor(room);
+    if (!id) { clock.advance(4000); continue; }
+    if (tokenOf(room, id) === 'b') clock.advance(30000);
+    else { const t = tokenOf(room, id); const la = room.viewFor(t).legal; room.act(t, la.check ? { type: 'check' } : { type: 'call' }); }
+  }
+  const bob = room.players.find((p) => p.token === 'b');
+  assert.ok(bob.sittingOut);
+  assert.ok(room.chatLog.some((m) => /Bob is sitting out/.test(m.text)));
+});
+
+test('sit out: only two active players and one sits out -> no new hand', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.start('h');
+  room.setSitOut('a', true);
+  playOutHand(room);
+  clock.advance(10000);
+  assert.strictEqual(room.viewFor('h').hand, null);
+});
+
+// ---------- show cards ----------
+test('winner by fold may show cards before the next hand; others may not', () => {
+  const { room, clock } = makeRoom();
+  room.join('a', 'Alice');
+  room.start('h');
+  const first = actor(room);
+  const winnerTok = tokenOf(room, first) === 'h' ? 'a' : 'h';
+  const loserTok = tokenOf(room, first);
+  const winnerCards = room.viewFor(winnerTok).myCards;
+  room.act(loserTok, { type: 'fold' });
+  assert.throws(() => room.showCards(loserTok), /only the winner/);
+  room.showCards(winnerTok);
+  const shown = room.viewFor(loserTok).lastResult.shown;
+  assert.deepStrictEqual(shown[0].cards, winnerCards);
+  assert.ok(room.viewFor(winnerTok).canShow === false);
+  clock.advance(4000);
+  assert.throws(() => room.showCards(winnerTok));
+});
+
+// ---------- rising blinds ----------
+test('rising blinds go up between hands after the interval; pause time does not count', () => {
+  const { room, clock } = makeRoom({ blindMinutes: 10, timerSec: 0 });
+  room.join('a', 'Alice');
+  room.start('h');
+  assert.deepStrictEqual([room.viewFor('h').sb, room.viewFor('h').bb], [5, 10]);
+  room.pause('h');
+  clock.advance(20 * 60000);
+  room.resume('h');
+  playOutHand(room);
+  clock.advance(4000);
+  assert.strictEqual(room.viewFor('h').bb, 10, 'paused time ignored');
+  clock.advance(10 * 60000);
+  playOutHand(room);
+  clock.advance(4000);
+  const v = room.viewFor('h');
+  assert.deepStrictEqual([v.sb, v.bb], [8, 15]);
+  assert.strictEqual(v.blindLevel, 2);
+  assert.ok(room.chatLog.some((m) => /Blinds are up: 8\/15/.test(m.text)));
+});
+
+test('host can change blind timer; invalid values rejected', () => {
+  const { room } = makeRoom();
+  room.setBlindTimer('h', 15);
+  assert.strictEqual(room.viewFor('h').blindMinutes, 15);
+  assert.throws(() => room.setBlindTimer('h', 7), /invalid/);
+  room.join('a', 'Alice');
+  assert.throws(() => room.setBlindTimer('a', 10), /not host/);
+});

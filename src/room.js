@@ -8,6 +8,11 @@ const NEXT_HAND_MS = 4000;
 const HOST_GRACE_MS = 2 * 60 * 1000;
 const DISCONNECTED_ACT_SEC = 30;
 const TIMER_OPTIONS = [0, 30, 60];
+const BLIND_OPTIONS = [0, 10, 15, 20, 30];
+const BLIND_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80, 100];
+const AUTO_SITOUT_TIMEOUTS = 2;
+const SUIT_SYM = { s: '♠', h: '♥', d: '♦', c: '♣' };
+const cardText = (c) => (c[0] === 'T' ? '10' : c[0]) + SUIT_SYM[c[1]];
 const CHAT_MAX = 100;
 const CHAT_LEN = 200;
 const CHAT_GAP_MS = 700;
@@ -18,13 +23,20 @@ const fmt = (n) => Number(n).toLocaleString('en-US');
 const clean = (s, max) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, max);
 
 class Room extends EventEmitter {
-  constructor({ code, name, hostToken, hostName, buyIn, sb, bb, timerSec = 30, now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {
+  constructor({ code, name, hostToken, hostName, buyIn, sb, bb, timerSec = 30, blindMinutes = 0, now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {
     super();
     this.code = code;
     this.name = clean(name, 40) || 'Poker Night';
     this.buyIn = buyIn;
     this.sb = sb;
     this.bb = bb;
+    this.baseSb = sb;
+    this.baseBb = bb;
+    this.blindLevel = 1;
+    this.blindMinutes = BLIND_OPTIONS.includes(blindMinutes) ? blindMinutes : 0;
+    this.levelEndsAt = null; // while running
+    this.levelRemaining = null; // while paused
+    this.showable = null; // winner-by-fold who may still show their cards
     this.timerSec = TIMER_OPTIONS.includes(timerSec) ? timerSec : 30;
     this.now = now;
     this.schedule = schedule;
@@ -202,6 +214,7 @@ class Room extends EventEmitter {
     if (!p || !this.hand) throw new Error('no hand in progress');
     if (this.status === 'paused') throw new Error('game is paused');
     this.hand.act(p.id, action);
+    p.timeouts = 0;
     this._afterHandChange();
   }
 
@@ -231,6 +244,7 @@ class Room extends EventEmitter {
     if (this.status !== 'waiting') throw new Error('already started');
     if (this._funded().length < 2) throw new Error('need at least 2 players with chips');
     this.status = 'running';
+    if (this.blindMinutes) this.levelEndsAt = this.now() + this.blindMinutes * 60000;
     this._system(`Game on! Blinds ${fmt(this.sb)}/${fmt(this.bb)}. Good luck.`);
     this._changed();
     this._maybeStartHand();
@@ -240,6 +254,10 @@ class Room extends EventEmitter {
     this._requireHost(token);
     if (this.status !== 'running') throw new Error('not running');
     this.status = 'paused';
+    if (this.levelEndsAt != null) {
+      this.levelRemaining = Math.max(0, this.levelEndsAt - this.now());
+      this.levelEndsAt = null;
+    }
     this._system('The host paused the game');
     this._clear('action');
     this._clear('next');
@@ -251,6 +269,10 @@ class Room extends EventEmitter {
     this._requireHost(token);
     if (this.status !== 'paused') throw new Error('not paused');
     this.status = 'running';
+    if (this.levelRemaining != null) {
+      this.levelEndsAt = this.now() + this.levelRemaining;
+      this.levelRemaining = null;
+    }
     this._system('The game is back on');
     if (this.hand) this._scheduleActionTimer();
     this._changed();
@@ -297,6 +319,64 @@ class Room extends EventEmitter {
     this._changed();
   }
 
+  setBlindTimer(token, minutes) {
+    this._requireHost(token);
+    if (!BLIND_OPTIONS.includes(minutes)) throw new Error('invalid blind timer');
+    this.blindMinutes = minutes;
+    this.levelEndsAt = null;
+    this.levelRemaining = null;
+    if (minutes) {
+      if (this.status === 'running') this.levelEndsAt = this.now() + minutes * 60000;
+      else if (this.status === 'paused') this.levelRemaining = minutes * 60000;
+    }
+    this._system(minutes ? `Blinds now go up every ${minutes} minutes` : 'Rising blinds turned off');
+    this._changed();
+  }
+
+  setSitOut(token, sittingOut) {
+    const p = this._byToken(token);
+    if (!p) throw new Error('not seated');
+    if (this.status === 'ended') throw new Error('game over');
+    sittingOut = !!sittingOut;
+    if (!!p.sittingOut === sittingOut) return;
+    p.sittingOut = sittingOut;
+    if (!sittingOut) p.timeouts = 0;
+    this._system(sittingOut ? `${p.name} is sitting out` : `${p.name} is back`);
+    this._changed();
+    if (!sittingOut) this._maybeStartHand();
+  }
+
+  showCards(token) {
+    const p = this._byToken(token);
+    if (!p) throw new Error('not seated');
+    if (!this.showable) throw new Error('nothing to show');
+    if (this.showable.id !== p.id) throw new Error('only the winner can show');
+    const { cards, board } = this.showable;
+    this.showable = null;
+    this.lastResult.shown.push({ id: p.id, name: p.name, cards, descr: describeHand(cards, board) });
+    this._system(`${p.name} shows ${cards.map(cardText).join(' ')}`);
+    this._changed();
+  }
+
+  _applyBlindLevel() {
+    if (this.levelEndsAt == null) return;
+    const before = this.blindLevel;
+    while (this.now() >= this.levelEndsAt && this.blindLevel < BLIND_STEPS.length) {
+      this.blindLevel++;
+      this.levelEndsAt += this.blindMinutes * 60000;
+    }
+    if (this.blindLevel >= BLIND_STEPS.length) this.levelEndsAt = null;
+    if (this.blindLevel !== before) {
+      [this.sb, this.bb] = this._blindsAt(this.blindLevel);
+      this._system(`Blinds are up: ${fmt(this.sb)}/${fmt(this.bb)}`);
+    }
+  }
+
+  _blindsAt(level) {
+    const m = BLIND_STEPS[Math.min(level, BLIND_STEPS.length) - 1];
+    return [Math.max(1, Math.round(this.baseSb * m)), Math.max(1, Math.round(this.baseBb * m))];
+  }
+
   approveRebuy(token, targetId) {
     this._requireHost(token);
     const p = this._byId(targetId);
@@ -320,7 +400,7 @@ class Room extends EventEmitter {
   // ---------- hand lifecycle ----------
 
   _funded() {
-    return this.players.filter((p) => p.stack > 0);
+    return this.players.filter((p) => p.stack > 0 && !p.sittingOut);
   }
 
   _inHand(p) {
@@ -348,11 +428,13 @@ class Room extends EventEmitter {
     if (this.status !== 'running' || this.hand || this.timers.next != null) return;
     const funded = this._funded();
     if (funded.length < 2) return;
+    this._applyBlindLevel();
+    this.showable = null;
     // move button to next funded seat clockwise
     let btn = -1;
     for (let k = 1; k <= MAX_SEATS; k++) {
       const s = (this.buttonSeat + k + MAX_SEATS) % MAX_SEATS;
-      if (this.seats[s] && this.seats[s].stack > 0) { btn = s; break; }
+      if (this.seats[s] && funded.includes(this.seats[s])) { btn = s; break; }
     }
     this.buttonSeat = btn;
     const order = funded.sort((a, b) => a.seat - b.seat);
@@ -382,6 +464,10 @@ class Room extends EventEmitter {
         winners: r.winners.map((w) => ({ ...w, name: nameOf(w.id) })),
         shown: r.shown.map((s) => ({ ...s, descr: prettyDescr(s.descr), name: nameOf(s.id) })),
       };
+      if (!r.shown.length && r.winners.length === 1) {
+        const wp = this.hand.players.find((x) => x.id === r.winners[0].id);
+        if (wp && this._byId(wp.id)) this.showable = { id: wp.id, cards: [...wp.cards], board: [...this.hand.board] };
+      }
       for (const w of this.lastResult.winners) {
         const shown = this.lastResult.shown.find((x) => x.id === w.id);
         this._system(`${w.name} wins ${fmt(w.amount)}${shown ? ` with ${shown.descr}` : ''}`);
@@ -413,6 +499,14 @@ class Room extends EventEmitter {
     if (!this.hand || this.hand.toActId !== id) return;
     const la = this.hand.legalActions(id);
     this.hand.act(id, la.check ? { type: 'check' } : { type: 'fold' });
+    const p = this._byId(id);
+    if (p) {
+      p.timeouts = (p.timeouts || 0) + 1;
+      if (p.timeouts >= AUTO_SITOUT_TIMEOUTS && !p.sittingOut) {
+        p.sittingOut = true;
+        this._system(`${p.name} is sitting out (missed ${AUTO_SITOUT_TIMEOUTS} turns)`);
+      }
+    }
     this._afterHandChange();
   }
 
@@ -473,6 +567,7 @@ class Room extends EventEmitter {
         isDealer: p.seat === this.buttonSeat,
         isTurn: !!h && h.toActId === p.id,
         rebuyPending: this.rebuyRequests.has(p.id),
+        sittingOut: !!p.sittingOut,
       };
     });
     const mine = me && hp(me.id);
@@ -487,7 +582,13 @@ class Room extends EventEmitter {
       status: this.status,
       handNo: this.handNo,
       hostId: host ? host.id : null,
-      you: me ? { id: me.id, isHost, stack: this._stackOf(me), rebuyPending: this.rebuyRequests.has(me.id) } : null,
+      you: me ? { id: me.id, isHost, stack: this._stackOf(me), rebuyPending: this.rebuyRequests.has(me.id), sittingOut: !!me.sittingOut } : null,
+      canShow: !!(me && this.showable && this.showable.id === me.id),
+      blindLevel: this.blindLevel,
+      blindMinutes: this.blindMinutes,
+      nextBlinds: this.blindMinutes && this.blindLevel < BLIND_STEPS.length
+        ? { sb: this._blindsAt(this.blindLevel + 1)[0], bb: this._blindsAt(this.blindLevel + 1)[1], at: this.levelEndsAt, remaining: this.levelRemaining }
+        : null,
       seats,
       hand: h ? { street: h.street, board: [...h.board], pot: h.pot, toActId: h.toActId, deadline: this.deadline, currentBet: h.currentBet } : null,
       myCards: mine ? [...mine.cards] : [],
@@ -505,4 +606,4 @@ class Room extends EventEmitter {
   }
 }
 
-module.exports = { Room, MAX_SEATS, TIMER_OPTIONS, EMOTES };
+module.exports = { Room, MAX_SEATS, TIMER_OPTIONS, EMOTES, BLIND_OPTIONS };

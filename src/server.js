@@ -4,7 +4,7 @@ const express = require('express');
 const { Server } = require('socket.io');
 const { RoomManager } = require('./rooms');
 
-const HOST_COMMANDS = new Set(['rename', 'kick', 'start', 'pause', 'resume', 'end', 'setLock', 'transferHost', 'setTurnTimer', 'approveRebuy', 'denyRebuy']);
+const HOST_COMMANDS = new Set(['setBlindTimer', 'rename', 'kick', 'start', 'pause', 'resume', 'end', 'setLock', 'transferHost', 'setTurnTimer', 'approveRebuy', 'denyRebuy']);
 const validToken = (t) => typeof t === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(t);
 
 function createServer() {
@@ -77,10 +77,10 @@ function createServer() {
       return room;
     };
 
-    socket.on('create', handler(({ token, name, roomName, buyIn, sb, bb, timerSec }) => {
+    socket.on('create', handler(({ token, name, roomName, buyIn, sb, bb, timerSec, blindMinutes }) => {
       if (!validToken(token)) throw new Error('bad token');
       if (!String(name || '').trim()) throw new Error('name required');
-      const room = rooms.create({ token, name, roomName, buyIn, sb, bb, timerSec });
+      const room = rooms.create({ token, name, roomName, buyIn, sb, bb, timerSec, blindMinutes });
       wire(room);
       attach(socket, room, token);
       return { code: room.code };
@@ -101,6 +101,8 @@ function createServer() {
     socket.on('act', handler(({ action }) => { roomOf().act(socket.data.token, action); }));
     socket.on('chat', handler(({ text }) => { roomOf().chat(socket.data.token, text); }));
     socket.on('emote', handler(({ emote }) => { roomOf().emote(socket.data.token, emote); }));
+    socket.on('sitOut', handler(({ sittingOut }) => { roomOf().setSitOut(socket.data.token, sittingOut); }));
+    socket.on('show', handler(() => { roomOf().showCards(socket.data.token); }));
     socket.on('rebuy', handler(() => { roomOf().requestRebuy(socket.data.token); }));
     socket.on('host', handler(({ cmd, args }) => {
       if (!HOST_COMMANDS.has(cmd)) throw new Error('unknown command');

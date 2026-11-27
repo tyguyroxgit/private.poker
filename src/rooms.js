@@ -18,13 +18,13 @@ class RoomManager {
     this.idleTimers = new Map();
   }
 
-  create({ token, name, roomName, buyIn, sb, bb, timerSec }) {
+  create({ token, name, roomName, buyIn, sb, bb, timerSec, blindMinutes }) {
     [buyIn, sb, bb] = [buyIn, sb, bb].map(Number);
     if (!isInt(buyIn) || !isInt(sb) || !isInt(bb)) throw new Error('buy-in and blinds must be whole numbers');
     if (bb < sb) throw new Error('big blind must be at least the small blind');
     if (buyIn < bb * 2) throw new Error('buy-in must be at least 2 big blinds');
     const code = generateCode(new Set(this.rooms.keys()));
-    const room = new Room({ code, name: roomName, hostToken: token, hostName: name, buyIn, sb, bb, timerSec: Number(timerSec ?? 30), schedule: this.schedule, cancel: this.cancel });
+    const room = new Room({ code, name: roomName, hostToken: token, hostName: name, buyIn, sb, bb, timerSec: Number(timerSec ?? 30), blindMinutes: Number(blindMinutes || 0), schedule: this.schedule, cancel: this.cancel });
     this.rooms.set(code, room);
     room.on('update', () => this._watchIdle(room));
     return room;

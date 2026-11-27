@@ -43,6 +43,9 @@
     raiseFor: null,
     confirmEnd: false,
     chatOpen: false,
+    pre: null,
+    preKey: null,
+    muted: store.get('poker_muted') === '1',
     unread: 0,
     messages: [],
     emoteOpen: false,
@@ -114,6 +117,14 @@
               <option value="60">60 seconds</option>
               <option value="0">Off</option>
             </select>
+            <label for="c-blinds">Blinds go up</label>
+            <select id="c-blinds">
+              <option value="0" selected>Never (cash game)</option>
+              <option value="10">Every 10 minutes</option>
+              <option value="15">Every 15 minutes</option>
+              <option value="20">Every 20 minutes</option>
+              <option value="30">Every 30 minutes</option>
+            </select>
             <div class="form-actions"><button class="btn btn-primary" type="submit">Create table</button></div>
             <div class="error" id="create-err">${err && !prefillCode ? esc(err) : ''}</div>
           </form>
@@ -150,6 +161,7 @@
       const r = await call('create', {
         token: token(), name: nm, roomName: document.getElementById('c-room').value.trim() || 'Poker Night',
         ...p, timerSec: Number(document.getElementById('c-timer').value),
+        blindMinutes: Number(document.getElementById('c-blinds').value),
       });
       if (!r.ok) { $err.textContent = r.error; return; }
       enteredRoom(r.code);
@@ -248,6 +260,7 @@
       else if (p.allIn) tag = '<div class="tag">ALL-IN</div>';
       else if (p.folded) tag = '<div class="tag">Folded</div>';
       else if (p.rebuyPending) tag = '<div class="tag">Rebuy requested</div>';
+      else if (p.sittingOut && !p.inHand) tag = '<div class="tag">Sitting out</div>';
       else if (p.stack === 0 && !p.inHand) tag = '<div class="tag">Busted</div>';
       else if (h && !p.inHand) tag = '<div class="tag">Next hand</div>';
       const cls = ['seat', isMe && 'me', p.isTurn && 'turn', p.folded && 'folded', !p.connected && 'offline', winners.has(p.id) && 'winner'].filter(Boolean).join(' ');
@@ -288,7 +301,7 @@
         <div class="topbar">
           <div>
             <div class="title">${esc(s.name)}</div>
-            <div class="meta">Blinds ${fmt(s.sb)}/${fmt(s.bb)} · Buy-in ${fmt(s.buyIn)}</div>
+            <div class="meta">Blinds ${fmt(s.sb)}/${fmt(s.bb)}${s.blindMinutes ? ` · Lvl ${s.blindLevel}` : ''} · Buy-in ${fmt(s.buyIn)}${blindsUpHtml(s)}</div>
           </div>
           <span class="code-chip" title="Access code">${esc(s.code)} <button id="copy-link" type="button">Copy link</button></span>
           ${s.locked ? '<span class="pill warn">🔒 Locked</span>' : ''}
@@ -296,6 +309,7 @@
           <span class="spacer"></span>
           ${me && me.isHost && s.status === 'waiting' ? '<button class="btn btn-primary btn-sm" id="start-btn">Start game</button>' : ''}
           ${me && me.isHost ? `<button class="btn btn-sm" id="host-btn">Host menu${s.rebuyRequests && s.rebuyRequests.length ? ` (${s.rebuyRequests.length})` : ''}</button>` : ''}
+          <button class="btn btn-sm btn-ghost" id="mute-btn" aria-label="${ui.muted ? 'Unmute' : 'Mute'}" title="${ui.muted ? 'Sound off' : 'Sound on'}">${ui.muted ? '🔇' : '🔊'}</button>
           <button class="btn btn-sm chat-toggle" id="chat-btn" aria-label="Chat">💬 Chat${ui.unread ? `<span class="unread">${ui.unread > 9 ? '9+' : ui.unread}</span>` : ''}</button>
           <button class="btn btn-ghost btn-sm" id="leave-btn">Leave</button>
         </div>
@@ -362,18 +376,50 @@
         </div></div>`;
     }
     let info = '';
+    let extra = '';
+    const mySeat = s.seats.find((x) => x && x.id === me.id);
     if (s.status === 'ended') info = 'Game over.';
     else if (me.stack === 0 && !s.myCards.length) {
       info = me.rebuyPending
         ? 'Rebuy requested — waiting for host approval.'
         : `You're out of chips. <button class="btn btn-primary btn-sm" id="rebuy-btn">Request rebuy (${fmt(s.buyIn)})</button>`;
+    } else if (me.sittingOut && !(s.hand && mySeat && mySeat.inHand && !mySeat.folded)) {
+      info = `You're sitting out. <button class="btn btn-primary btn-sm" id="back-btn">I'm back</button>`;
     } else if (s.hand && s.myCards.length) {
       const actor = s.seats.find((x) => x && x.id === s.hand.toActId);
-      const mySeat = s.seats.find((x) => x && x.id === me.id);
-      info = mySeat && mySeat.folded ? 'You folded.' : actor ? `Waiting for <b>${esc(actor.name)}</b>…` : '';
+      if (mySeat && mySeat.folded) info = 'You folded.';
+      else if (mySeat && mySeat.allIn) info = "You're all-in. 🤞";
+      else {
+        info = actor ? `Waiting for <b>${esc(actor.name)}</b>…` : '';
+        extra = preActions(s);
+      }
     } else if (s.hand) info = "You'll be dealt in next hand.";
     else info = `Your stack: <b>${fmt(me.stack)}</b>`;
-    return `<div class="dock"><div class="dock-inner">${myHandBlock(s)}<div class="info">${info}</div></div></div>`;
+    if (s.canShow) info += ` <button class="btn btn-silver btn-sm" id="show-btn">Show cards</button>`;
+    const sit = s.status !== 'ended' && me.stack > 0 && !me.sittingOut
+      ? '<button class="btn btn-ghost btn-sm sit-btn" id="sit-btn" title="Skip hands until you come back">Sit out</button>' : '';
+    if (me.sittingOut && s.hand && mySeat && mySeat.inHand && !mySeat.folded) info += ' <span class="pill">Sitting out after this hand</span>';
+    return `<div class="dock"><div class="dock-inner">${myHandBlock(s)}<div class="info">${info}${extra}</div>${sit}</div></div>`;
+  }
+
+  function preActions(s) {
+    const myBet = (s.seats.find((x) => x && x.id === s.you.id) || {}).bet || 0;
+    const toCall = Math.max(0, s.hand.currentBet - myBet);
+    const opt = (k, label) => `<button type="button" class="pre ${ui.pre === k ? 'on' : ''}" data-pre="${k}"><span class="box"></span>${label}</button>`;
+    return `<div class="pre-row">
+      ${opt('checkfold', toCall ? 'Check/Fold' : 'Check/Fold')}
+      ${toCall ? '' : opt('check', 'Check')}
+      ${opt('callany', toCall ? `Call ${fmt(Math.min(toCall, s.you.stack))}+` : 'Call any')}
+    </div>`;
+  }
+
+  function blindsUpHtml(s) {
+    const n = s.nextBlinds;
+    if (!n || s.status === 'ended') return '';
+    const next = `${fmt(n.sb)}/${fmt(n.bb)}`;
+    if (s.status === 'waiting') return ` · ↑ every ${s.blindMinutes} min`;
+    if (n.at == null) return ` · ↑ ${next} (paused)`;
+    return ` · <span class="blinds-up">↑ ${next} in <b data-until="${n.at}">–</b></span>`;
   }
 
   function myHandBlock(s) {
@@ -426,6 +472,8 @@
             <button class="btn btn-sm" id="h-lock">${s.locked ? 'Unlock' : 'Lock'}</button></div>
           <h3>Turn timer</h3>
           <div class="seg">${timerBtn(30, '30s')}${timerBtn(60, '60s')}${timerBtn(0, 'Off')}</div>
+          <h3>Rising blinds</h3>
+          <div class="seg">${[0, 10, 15, 20, 30].map((m) => `<button data-blindmin="${m}" class="${s.blindMinutes === m ? 'on' : ''}">${m ? m + 'm' : 'Off'}</button>`).join('')}</div>
           <h3>Players (${players.length}/9)</h3>${plist}
         </div>
       </div>`;
@@ -457,6 +505,15 @@
     });
     on('start-btn', () => host('start'));
     on('chat-btn', () => setChatOpen(!ui.chatOpen));
+    on('mute-btn', () => { ui.muted = !ui.muted; store.set('poker_muted', ui.muted ? '1' : '0'); if (!ui.muted) sfx('chip'); renderTable(); });
+    on('sit-btn', async () => { const r = await call('sitOut', { sittingOut: true }); if (!r.ok) toast(r.error); });
+    on('back-btn', async () => { const r = await call('sitOut', { sittingOut: false }); if (!r.ok) toast(r.error); });
+    on('show-btn', async () => { const r = await call('show'); if (!r.ok) toast(r.error); });
+    $app.querySelectorAll('[data-pre]').forEach((b) => b.addEventListener('click', () => {
+      ui.pre = ui.pre === b.dataset.pre ? null : b.dataset.pre;
+      renderTable();
+    }));
+    $app.querySelectorAll('[data-blindmin]').forEach((b) => b.addEventListener('click', () => host('setBlindTimer', Number(b.dataset.blindmin))));
     on('emote-btn', () => { ui.emoteOpen = !ui.emoteOpen; renderTable(); });
     $app.querySelectorAll('[data-emote]').forEach((b) => b.addEventListener('click', async () => {
       ui.emoteOpen = false;
@@ -528,6 +585,91 @@
     }));
   }
 
+  // ---------- sounds (synthesised, no files) ----------
+  let actx = null;
+  function audio() {
+    if (!actx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      actx = new AC();
+    }
+    if (actx.state === 'suspended') actx.resume().catch(() => {});
+    return actx;
+  }
+  // browsers only allow audio after the user interacts with the page
+  ['pointerdown', 'keydown'].forEach((ev) => window.addEventListener(ev, () => audio(), { once: true, passive: true }));
+
+  function tone(ctx, { freq = 440, type = 'sine', at = 0, dur = 0.12, vol = 0.2, slide = 0 }) {
+    const t = ctx.currentTime + at;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(ctx.destination);
+    o.start(t);
+    o.stop(t + dur + 0.02);
+  }
+  function noise(ctx, { at = 0, dur = 0.08, vol = 0.25, freq = 3000, q = 1 }) {
+    const t = ctx.currentTime + at;
+    const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = freq;
+    f.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.value = vol;
+    src.connect(f).connect(g).connect(ctx.destination);
+    src.start(t);
+  }
+  function sfx(name) {
+    if (ui.muted) return;
+    const ctx = audio();
+    if (!ctx || ctx.state !== 'running') return;
+    switch (name) {
+      case 'deal': [0, 0.09].forEach((at) => noise(ctx, { at, dur: 0.07, vol: 0.35, freq: 2500, q: 0.8 })); break;
+      case 'card': noise(ctx, { dur: 0.08, vol: 0.3, freq: 2200, q: 0.8 }); break;
+      case 'chip': [0, 0.05, 0.1].forEach((at, i) => tone(ctx, { freq: 2400 + i * 300, type: 'triangle', at, dur: 0.05, vol: 0.08 })); break;
+      case 'check': [0, 0.12].forEach((at) => tone(ctx, { freq: 140, type: 'sine', at, dur: 0.08, vol: 0.35, slide: -60 })); break;
+      case 'fold': noise(ctx, { dur: 0.18, vol: 0.18, freq: 900, q: 0.5 }); break;
+      case 'turn': [0, 0.13].forEach((at, i) => tone(ctx, { freq: i ? 1175 : 880, type: 'sine', at, dur: 0.22, vol: 0.18 })); break;
+      case 'win': [523, 659, 784, 1047].forEach((f, i) => tone(ctx, { freq: f, type: 'triangle', at: i * 0.09, dur: 0.3, vol: 0.14 })); break;
+      case 'pop': tone(ctx, { freq: 600, type: 'sine', dur: 0.1, vol: 0.12, slide: 500 }); break;
+      case 'tick': tone(ctx, { freq: 1500, type: 'sine', dur: 0.05, vol: 0.06 }); break;
+      default:
+    }
+  }
+
+  // work out what just happened from two consecutive table states
+  function playSounds(prev, s) {
+    if (!prev || !s.you) return;
+    const h = s.hand;
+    const ph = prev.hand;
+    const me = s.you.id;
+    if (h && (!ph || s.handNo !== prev.handNo)) { if (s.myCards.length) sfx('deal'); return; }
+    if (!h && ph && s.lastResult) {
+      sfx(s.lastResult.winners.some((w) => w.id === me) ? 'win' : 'card');
+      return;
+    }
+    if (!h || !ph) return;
+    if (h.board.length > ph.board.length) sfx('card');
+    else if (h.pot > ph.pot) sfx('chip');
+    else {
+      const newlyFolded = s.seats.some((x, i) => x && x.folded && prev.seats[i] && prev.seats[i].id === x.id && !prev.seats[i].folded);
+      if (newlyFolded) sfx('fold');
+      else if (h.toActId !== ph.toActId) sfx('check');
+    }
+    if (s.legal && !prev.legal) setTimeout(() => sfx('turn'), 150);
+  }
+
   // ---------- chat panel (lives outside #app so typing survives re-renders) ----------
   const $chat = document.createElement('aside');
   $chat.id = 'chat';
@@ -596,6 +738,12 @@
   // countdown bars
   function tick() {
     const now = Date.now() + ui.clockOffset;
+    document.querySelectorAll('[data-until]').forEach((el) => {
+      const left = Math.max(0, Number(el.dataset.until) - now);
+      const m = Math.floor(left / 60000);
+      const sec = Math.floor((left % 60000) / 1000);
+      el.textContent = left ? `${m}:${String(sec).padStart(2, '0')}` : 'next hand';
+    });
     document.querySelectorAll('[data-deadline]').forEach((el) => {
       const dl = Number(el.dataset.deadline);
       const total = (ui.state && ui.state.timerSec ? ui.state.timerSec : 30) * 1000;
@@ -629,11 +777,33 @@
       if (el) { el.value = val; el.focus(); }
       return;
     }
+    playSounds(prev, s);
+    if (runPreAction(s)) return; // action sent; the next state update will redraw
     renderTable();
     if (s.legal && (!prev || !prev.legal)) {
       try { navigator.vibrate && navigator.vibrate(60); } catch { /* ignore */ }
     }
   });
+
+  // pre-selected actions: clear on new hand/street; plain "Check" also clears when someone bets
+  function runPreAction(s) {
+    const h = s.hand;
+    const streetKey = h ? `${s.handNo}-${h.street}` : null;
+    if (!h || (ui.preKey && ui.preKey.split('|')[0] !== streetKey)) ui.pre = null;
+    if (ui.pre === 'check' && ui.preKey && Number(ui.preKey.split('|')[1]) !== h.currentBet) ui.pre = null;
+    ui.preKey = h ? `${streetKey}|${h.currentBet}` : null;
+    const la = s.legal;
+    if (!la || !ui.pre) return false;
+    const pre = ui.pre;
+    ui.pre = null;
+    let action = null;
+    if (pre === 'checkfold') action = la.check ? { type: 'check' } : { type: 'fold' };
+    else if (pre === 'check' && la.check) action = { type: 'check' };
+    else if (pre === 'callany') action = la.check ? { type: 'check' } : { type: 'call' };
+    if (!action) return false;
+    call('act', { action }).then((r) => { if (!r.ok) { toast(r.error); renderTable(); } });
+    return true;
+  }
   socket.on('kicked', () => leftRoom('The host removed you from the table'));
   socket.on('chatHistory', (list) => {
     ui.messages = list.slice();
@@ -644,6 +814,7 @@
   socket.on('chat', (m) => {
     ui.messages.push(m);
     if (ui.messages.length > 100) ui.messages.shift();
+    if (m.kind === 'player' && !(ui.state && ui.state.you && m.from === ui.state.you.id)) sfx('tick');
     if (!ui.chatOpen && m.kind === 'player' && !(ui.state && ui.state.you && m.from === ui.state.you.id)) {
       ui.unread++;
       if (ui.state) renderTable();
@@ -651,6 +822,7 @@
     renderChat();
   });
   socket.on('emote', (e) => {
+    sfx('pop');
     const b = { emote: e.emote, fresh: true };
     ui.bubbles[e.id] = b;
     if (ui.state) renderTable();
