@@ -92,7 +92,6 @@
         <div class="brand">
           <div class="suits">♠ ♥ ♦ ♣</div>
           <h1>Private <em>Poker</em></h1>
-          <p>The back room · Texas Hold'em · Play chips only</p>
         </div>
         <div class="home-grid">
           <form class="card-panel" id="create-form" autocomplete="off">
